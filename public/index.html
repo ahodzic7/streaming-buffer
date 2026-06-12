@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="bs">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>BHRT — odgođeni prijenos</title>
+<style>
+  :root {
+    --ink: #0b0e16;
+    --ink-2: #131826;
+    --bone: #ece7dc;
+    --bone-dim: rgba(236, 231, 220, 0.6);
+    --gold: #c9a227;
+    --rule: rgba(236, 231, 220, 0.14);
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    min-height: 100svh;
+    background: var(--ink);
+    color: var(--bone);
+    font: 300 15px/1.5 system-ui, sans-serif;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 16px;
+    padding: 20px;
+  }
+  h1 {
+    font-size: 13px;
+    font-weight: 400;
+    letter-spacing: 0.3em;
+    text-transform: uppercase;
+    color: var(--gold);
+    margin: 0;
+  }
+  video {
+    width: min(1280px, 100%);
+    aspect-ratio: 16 / 9;
+    background: #000;
+    border: 1px solid var(--rule);
+  }
+  .controls {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+  label { color: var(--bone-dim); }
+  input {
+    width: 70px;
+    background: var(--ink-2);
+    color: var(--bone);
+    border: 1px solid var(--rule);
+    padding: 6px 8px;
+    font: inherit;
+  }
+  button {
+    background: var(--ink-2);
+    color: var(--gold);
+    border: 1px solid var(--gold);
+    padding: 6px 16px;
+    font: inherit;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    cursor: pointer;
+  }
+  button:hover { background: var(--gold); color: var(--ink); }
+  #stats {
+    color: var(--bone-dim);
+    font-size: 13px;
+    text-align: center;
+    white-space: pre-line;
+  }
+</style>
+</head>
+<body>
+<h1>BHRT — odgođeni prijenos</h1>
+<video id="video" controls autoplay playsinline></video>
+<div class="controls">
+  <label>kašnjenje (min) <input id="delay" type="number" min="0" step="0.5" value="2"></label>
+  <button id="apply">primijeni</button>
+</div>
+<div id="wait" style="color: var(--gold)"></div>
+<div id="stats">učitavanje…</div>
+
+<script src="https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js"></script>
+<script>
+  const video = document.getElementById('video');
+  const delayInput = document.getElementById('delay');
+  const statsEl = document.getElementById('stats');
+  const waitEl = document.getElementById('wait');
+  let hls = null;
+  let waitTimer = null;
+
+  function src(delaySec) {
+    return '/live.m3u8?delay=' + delaySec;
+  }
+
+  // Playable only once the oldest buffered segment is older than the delay —
+  // otherwise wait and show a countdown instead of a stalled player.
+  async function play(delaySec) {
+    clearTimeout(waitTimer);
+    try {
+      const s = await (await fetch('/status')).json();
+      const oldestAge = s.oldestAgeSec ?? 0;
+      if (oldestAge < delaySec) {
+        const readyIn = delaySec - oldestAge;
+        waitEl.textContent = 'bafer se puni — start za ~' + readyIn + ' s';
+        waitTimer = setTimeout(() => play(delaySec), Math.min(readyIn, 3) * 1000);
+        return;
+      }
+    } catch {
+      waitEl.textContent = 'server nedostupan — novi pokušaj…';
+      waitTimer = setTimeout(() => play(delaySec), 3000);
+      return;
+    }
+    waitEl.textContent = '';
+    start(delaySec);
+    // Autoplay after a delayed start may be blocked without a user gesture —
+    // fall back to muted start rather than sitting on a black frame.
+    video.play().catch(() => { video.muted = true; video.play().catch(() => {}); });
+  }
+
+  function start(delaySec) {
+    if (hls) hls.destroy();
+    if (Hls.isSupported()) {
+      hls = new Hls({
+        liveSyncDurationCount: 3,
+        maxBufferLength: 60,
+      });
+      hls.loadSource(src(delaySec));
+      hls.attachMedia(video);
+      hls.on(Hls.Events.ERROR, (_, data) => {
+        if (data.fatal) {
+          // Recover: network errors re-enter the wait/retry path (handles 503
+          // while the buffer fills), anything else rebuilds the player.
+          if (data.type === Hls.ErrorTypes.NETWORK_ERROR) play(delaySec);
+          else start(delaySec);
+        }
+      });
+    } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
+      video.src = src(delaySec); // Safari native HLS
+    } else {
+      statsEl.textContent = 'browser ne podržava HLS';
+    }
+  }
+
+  document.getElementById('apply').onclick = () => {
+    play(Math.round(parseFloat(delayInput.value || '0') * 60));
+  };
+
+  async function refreshStats() {
+    try {
+      const s = await (await fetch('/status')).json();
+      const m = Math.floor(s.bufferedSec / 60);
+      statsEl.textContent =
+        'bafer: ' + m + ' min ' + (s.bufferedSec % 60) + ' s (' + s.bufferedSegments + ' segmenata)\n' +
+        'preuzeto: ' + s.segmentsOk + ' · neuspjelo: ' + s.segmentsFailed + ' · ponovni pokušaji: ' + s.retries +
+        (s.lastError ? '\nzadnja greška: ' + s.lastError : '');
+    } catch {
+      statsEl.textContent = 'server nedostupan';
+    }
+  }
+  setInterval(refreshStats, 5000);
+  refreshStats();
+
+  play(Math.round(parseFloat(delayInput.value) * 60));
+</script>
+</body>
+</html>

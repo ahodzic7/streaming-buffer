@@ -1,0 +1,10 @@
+# Runtime HLS segment cache — wiped and refilled on every server boot
+buffer/
+
+# Node
+node_modules/
+npm-debug.log*
+
+# Env / local
+.env
+.env.local
